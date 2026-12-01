@@ -229,6 +229,7 @@ function fd(y,m){var s=state.start;if(!s)return 1;var p=s.split('-');return (+p[
 function isActive(dr,y,m,d){var t=Date.UTC(y,m,d);return (!dr.firstDay||t>=Date.parse(dr.firstDay+'T00:00:00Z'))&&(!dr.lastDay||t<=Date.parse(dr.lastDay+'T00:00:00Z'));}
 function sunDate(n){return new Date(ANCHOR+(7*n+6)*864e5);}
 function activeSun(dr,n){var t=sunDate(n);return isActive(dr,t.getUTCFullYear(),t.getUTCMonth(),t.getUTCDate());}
+var SUNCAP=3; /* sonntags höchstens 3 pro Gruppe frei, wenn Wünsche übernommen werden */
 var CAP=2; /* höchstens so viele Fahrer pro Gruppe gleichzeitig frei */
 /* Wochen laufen Montag bis Sonntag. Woche 0 ist 26.10.–01.11.2026. */
 function weekNo(y,m,d){return Math.floor(Math.round((Date.UTC(y,m,d)-ANCHOR)/864e5)/7);}
@@ -367,7 +368,7 @@ function issuesHTML(y,m){
     for(var d=fd(y,m);d<=n;d++){
       var w=dow(y,m,d);if(w===5||w===6)continue;
       var c=0;mem.forEach(function(x){if(real(eff(x,y,m,d)))c++;});
-      if(c>CAP)out.push(g.k+': '+DAY_S[w]+' '+dstr(y,m,d)+' – '+c+' Fahrer gleichzeitig frei (höchstens '+CAP+')');
+      var cp=(w===0?SUNCAP:CAP);if(c>cp)out.push(g.k+': '+DAY_S[w]+' '+dstr(y,m,d)+' – '+c+' Fahrer gleichzeitig frei (höchstens '+cp+')');
     }
   });
   if(!out.length)return '<div class="note ok">Passt: Jeder Fahrer hat in jeder vollen Woche (Montag bis Sonntag) genau einen freien Tag, am Freitag und Samstag ist niemand frei, und pro Gruppe sind nie mehr als zwei Fahrer gleichzeitig frei.</div>';
@@ -464,7 +465,7 @@ function planHTML(){
   });
   h+='</tfoot></table></div>'+issuesHTML(y,m);
   if(ui.sel)h+=editorHTML();
-  else h+='<p class="hint">Tippe auf ein Feld, um die Schicht für diesen Tag zu ändern. Änderungen werden automatisch gespeichert. · Version 15</p>';
+  else h+='<p class="hint">Tippe auf ein Feld, um die Schicht für diesen Tag zu ändern. Änderungen werden automatisch gespeichert. · Version 16</p>';
   return h;
 }
 function editorHTML(){
@@ -780,7 +781,7 @@ function wWarn(dr,d){
     var e=eff(x,ui.y,ui.m,d),w=wFor(x.name),wished=w&&w.days.indexOf(d)>=0;
     if((e.s==='off'&&e.why!=='U'&&e.why!=='K')||(wished&&e.s==='work'))c++;
   });
-  return c>CAP?(c+' frei in '+dr.group):'';
+  return c>(dow(ui.y,ui.m,d)===0?SUNCAP:CAP)?(c+' frei in '+dr.group):'';
 }
 function wuenscheHTML(){
   var h='';
@@ -810,7 +811,7 @@ function wuenscheHTML(){
     });
     h+='</tbody></table></div>';
     h+='<div class="erow"><button class="btn primary" data-w="applyall">Alle Wünsche übernehmen</button></div>';
-    h+='<p class="hint">Übernehmen setzt die Wunschtage im Plan auf „frei“, auch Fr/Sa. ⚠ = Fr/Sa (normalerweise Pflicht) oder zu viele aus einer Gruppe frei, du entscheidest. Danach kannst du jeden Tag im Plan von Hand ändern.</p>';
+    h+='<p class="hint">Übernehmen <b>tauscht</b>: Der Wunschtag wird frei, der bisherige freie Tag derselben Woche (Mo–So) wird Dienst. So bleibt es bei einem freien Tag pro Woche. Sonntags sind pro Gruppe höchstens 3 frei, sonst wird der Wunsch nicht übernommen. ⚠ = Fr/Sa (normalerweise Pflicht) oder zu viele aus einer Gruppe frei. Danach kannst du jeden Tag im Plan von Hand ändern.</p>';
   }
   h+='</div>';
   h+='<div class="addbox"><b>Zugang für Fahrer (PIN)</b><p class="hint" style="margin:0">Link zur Wunsch-App: <b>'+esc(wUrl())+'</b></p><div class="tw"><table class="dr" style="min-width:0"><tbody>';
@@ -827,19 +828,61 @@ function wuenscheHTML(){
   return h;
 }
 function wApply(names){
-  var md,n=dim(ui.y,ui.m),count=0,skipped=0;
-  freezeMonth(ui.y,ui.m);md=mdata(ui.y,ui.m,true);
+  var n=dim(ui.y,ui.m),st={repl:0,add:0,same:0,skip:[],extra:[]};
+  freezeMonth(ui.y,ui.m);
+  function real(e){return e.s==='off'&&e.why!=='U'&&e.why!=='K';}
+  function put(dr,dt,obj){mdata(dt.getUTCFullYear(),dt.getUTCMonth(),true).cells[dr.id+'|'+dt.getUTCDate()]=obj;sunCache={};}
+  function at(dr,dt){return eff(dr,dt.getUTCFullYear(),dt.getUTCMonth(),dt.getUTCDate());}
+  function cellOf(dr,dt){return mdata(dt.getUTCFullYear(),dt.getUTCMonth()).cells[dr.id+'|'+dt.getUTCDate()];}
+  function sunFull(dr,dt){
+    var c=0;
+    state.drivers.forEach(function(x){if(x===dr||x.group!==dr.group||x.wkOnly)return;if(real(at(x,dt)))c++;});
+    return c>=SUNCAP;
+  }
   wi.items.forEach(function(w){
     if(names&&names.indexOf(w.name)<0)return;
     var dr=state.drivers.filter(function(x){return x.name===w.name;})[0];if(!dr)return;
-    w.days.forEach(function(d){
-      var wd=dow(ui.y,ui.m,d);
-      if(d<fd(ui.y,ui.m)||d>n||!isActive(dr,ui.y,ui.m,d)){skipped++;return;}
-      md.cells[dr.id+'|'+d]={k:'off'};count++;
+    var days=(w.days||[]).filter(function(d){
+      if(d<fd(ui.y,ui.m)||d>n||!isActive(dr,ui.y,ui.m,d)){st.skip.push(w.name+' '+d+'. (außerhalb)');return false;}
+      return true;
+    }).sort(function(a,b){return a-b;});
+    var weeks={};
+    days.forEach(function(d){
+      var dt=new Date(Date.UTC(ui.y,ui.m,d)),mon=Date.UTC(ui.y,ui.m,d-((dt.getUTCDay()+6)%7));
+      (weeks[mon]=weeks[mon]||[]).push(d);
+    });
+    Object.keys(weeks).forEach(function(mon){
+      var wd=weeks[mon],first=true;
+      wd.forEach(function(d){
+        var dt=new Date(Date.UTC(ui.y,ui.m,d)),e=at(dr,dt);
+        if(real(e)){st.same++;first=false;return;}              /* ist an dem Tag schon frei */
+        if(e.s==='none'){st.skip.push(w.name+' '+d+'. (arbeitet an dem Tag nicht)');return;}
+        if(dt.getUTCDay()===0&&sunFull(dr,dt)){st.skip.push(w.name+' '+d+'. (Sonntag: schon '+SUNCAP+' aus '+dr.group+' frei)');return;}
+        var swapped=false;
+        if(first){
+          /* freien Tag dieser Woche (Mo–So) suchen, der vom Plan kommt, und gegen den Wunschtag tauschen */
+          for(var k=0;k<7;k++){
+            var t2=new Date(Number(mon)+k*864e5);
+            if(t2.getTime()===dt.getTime())continue;
+            var e2=at(dr,t2),c2=cellOf(dr,t2);
+            var fromWish=c2&&c2.wish&&wd.indexOf(t2.getUTCDate())<0&&t2.getUTCMonth()===ui.m;
+            if(real(e2)&&(!e2.ov||fromWish)){put(dr,t2,{k:'w',a:1});swapped=true;}
+          }
+        }
+        if(!swapped){
+          var oth=0;for(var q=0;q<7;q++){var t3=new Date(Number(mon)+q*864e5);if(t3.getTime()!==dt.getTime()&&real(at(dr,t3)))oth++;}
+          if(oth)st.extra.push(w.name+' '+d+'.');
+        }
+        put(dr,dt,{k:'off',wish:1});
+        if(swapped)st.repl++;else st.add++;
+        first=false;
+      });
     });
   });
-  markDirty();render();
-  toast(count+' Tage übernommen'+(skipped?(', '+skipped+' übersprungen'):''));
+  markDirty();
+  wi.msg=(st.skip.length?('Nicht übernommen: '+st.skip.join(', ')+' · '):'')+(st.extra.length?('Zusätzlich frei (die Woche hatte schon einen freien Tag von Hand, der bleibt): '+st.extra.join(', ')):'');
+  render();
+  toast((st.repl+st.add)+' Wünsche übernommen'+(st.repl?(' ('+st.repl+' gegen den freien Tag der Woche getauscht)'):'')+(st.skip.length?(', '+st.skip.length+' nicht übernommen'):''));
 }
 function wPin(){return String(Math.floor(100000+Math.random()*900000));}
 async function wSetPin(name){
